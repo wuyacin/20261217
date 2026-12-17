@@ -1,0 +1,863 @@
+// ==================== 1. 引入 Three.js ====================
+// 搭配 index.html 的 importmap 載入本機 ./lib/three.module.js（不使用 CDN）
+import * as THREE from 'three';
+
+// ==================== 2. 取得畫面元件與初始化場景、相機、渲染器 ====================
+const container = document.getElementById('canvas-container');
+const promptEl = document.getElementById('prompt-text');
+const clearBannerEl = document.getElementById('clear-banner');
+const fadeOverlay = document.getElementById('fade-overlay');
+const gameFrame = document.getElementById('game-frame');
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x87ceeb); // 小鎮天空藍背景
+scene.fog = new THREE.Fog(0x87ceeb, 32, 78);   // 遠方霧氣增加空間深度
+
+const camera = new THREE.PerspectiveCamera(
+  60,
+  Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
+  0.1,
+  200
+);
+
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(window.innerWidth, window.innerHeight);
+renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.BasicShadowMap;
+container.appendChild(renderer.domElement);
+
+// 環境光與平行光（太陽光），讓 3D 建築與角色有立體陰影
+const ambientLight = new THREE.AmbientLight(0xffffff, 0.8);
+scene.add(ambientLight);
+
+const dirLight = new THREE.DirectionalLight(0xfff6e5, 0.9);
+dirLight.position.set(18, 28, 16);
+dirLight.castShadow = true;
+dirLight.shadow.mapSize.width = 1024;
+dirLight.shadow.mapSize.height = 1024;
+const shadowBound = 24;
+dirLight.shadow.camera.left = -shadowBound;
+dirLight.shadow.camera.right = shadowBound;
+dirLight.shadow.camera.top = shadowBound;
+dirLight.shadow.camera.bottom = -shadowBound;
+scene.add(dirLight);
+
+// ==================== 3. 地面、十字道路與碰撞盒管理 ====================
+const TOWN_HALF_SIZE = 20; // 40×40 草地邊界一半為 20
+const colliders = [];      // 儲存房子與樹木的碰撞範圍，防止主角穿模
+
+function addCollider(cx, cz, halfW, halfD) {
+  colliders.push({
+    minX: cx - halfW,
+    maxX: cx + halfW,
+    minZ: cz - halfD,
+    maxZ: cz + halfD
+  });
+}
+
+// 40×40 草地
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(40, 40),
+  new THREE.MeshStandardMaterial({ color: 0x5ca94f, roughness: 0.9 })
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+// 十字道路（南北向與東西向）
+const roadMat = new THREE.MeshStandardMaterial({ color: 0x4b4e54, roughness: 0.95 });
+const roadNS = new THREE.Mesh(new THREE.BoxGeometry(5, 0.04, 40), roadMat);
+roadNS.position.set(0, 0.02, 0);
+roadNS.receiveShadow = true;
+scene.add(roadNS);
+
+const roadEW = new THREE.Mesh(new THREE.BoxGeometry(40, 0.04, 5), roadMat);
+roadEW.position.set(0, 0.02, 0);
+roadEW.receiveShadow = true;
+scene.add(roadEW);
+
+// 道路中央黃色虛線標記
+const dashMat = new THREE.MeshBasicMaterial({ color: 0xf4d03f });
+for (let pos = -16; pos <= 16; pos += 4) {
+  const dashNS = new THREE.Mesh(new THREE.BoxGeometry(0.18, 0.05, 1.8), dashMat);
+  dashNS.position.set(0, 0.025, pos);
+  scene.add(dashNS);
+
+  const dashEW = new THREE.Mesh(new THREE.BoxGeometry(1.8, 0.05, 0.18), dashMat);
+  dashEW.position.set(pos, 0.025, 0);
+  scene.add(dashEW);
+}
+
+// ==================== 4. 建立 4 棟顏色與造型不同的房子 ====================
+// 方塊牆身 + 四角錐屋頂
+function createPyramidHouse(x, z, w, h, d, wallColor, roofColor) {
+  const house = new THREE.Group();
+  house.position.set(x, 0, z);
+
+  const body = new THREE.Mesh(
+    new THREE.BoxGeometry(w, h, d),
+    new THREE.MeshStandardMaterial({ color: wallColor })
+  );
+  body.position.y = h / 2;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  house.add(body);
+
+  const roof = new THREE.Mesh(
+    new THREE.ConeGeometry(Math.max(w, d) * 0.78, 2.4, 4),
+    new THREE.MeshStandardMaterial({ color: roofColor })
+  );
+  roof.position.y = h + 1.2;
+  roof.rotation.y = Math.PI / 4;
+  roof.castShadow = true;
+  house.add(roof);
+
+  scene.add(house);
+  addCollider(x, z, w / 2 + 0.45, d / 2 + 0.45);
+}
+
+// 多邊形柱體牆身 + 圓形錐狀屋頂
+function createPolygonHouse(x, z, radius, h, sides, wallColor, roofColor) {
+  const house = new THREE.Group();
+  house.position.set(x, 0, z);
+
+  const body = new THREE.Mesh(
+    new THREE.CylinderGeometry(radius, radius, h, sides),
+    new THREE.MeshStandardMaterial({ color: wallColor })
+  );
+  body.position.y = h / 2;
+  body.castShadow = true;
+  body.receiveShadow = true;
+  house.add(body);
+
+  const roof = new THREE.Mesh(
+    new THREE.ConeGeometry(radius + 0.6, 2.2, 24),
+    new THREE.MeshStandardMaterial({ color: roofColor })
+  );
+  roof.position.y = h + 1.1;
+  roof.castShadow = true;
+  house.add(roof);
+
+  scene.add(house);
+  addCollider(x, z, radius + 0.45, radius + 0.45);
+}
+
+createPyramidHouse(-11, -11, 5.2, 3.6, 5.0, 0xf5cba7, 0xc0392b); // 暖橘房 + 紅屋頂
+createPolygonHouse(-11, 10, 3.0, 3.8, 6, 0x85c1e9, 0x2e86c1);    // 六角藍房 + 圓形深藍屋頂
+createPyramidHouse(11, 11, 5.0, 4.0, 4.8, 0xf9e79f, 0xd35400);   // 鵝黃房 + 橘屋頂
+createPolygonHouse(12, -4.5, 2.6, 3.4, 8, 0xa9dfbf, 0x1e8449);   // 八角綠房 + 圓形深綠屋頂
+
+// ==================== 5. 建立深紫色「電玩店」與可轉動門軸 ====================
+const arcadePos = { x: 9.5, z: -12.5 };
+const arcadeW = 7.4;
+const arcadeH = 5.4;
+const arcadeD = 6.2;
+
+const arcadeGroup = new THREE.Group();
+arcadeGroup.position.set(arcadePos.x, 0, arcadePos.z);
+
+const arcadeBody = new THREE.Mesh(
+  new THREE.BoxGeometry(arcadeW, arcadeH, arcadeD),
+  new THREE.MeshStandardMaterial({ color: 0x3b1f5e, roughness: 0.6 })
+);
+arcadeBody.position.y = arcadeH / 2;
+arcadeBody.castShadow = true;
+arcadeBody.receiveShadow = true;
+arcadeGroup.add(arcadeBody);
+
+const trimMat = new THREE.MeshStandardMaterial({
+  color: 0xff4db8,
+  emissive: 0xff1e9c,
+  emissiveIntensity: 0.7
+});
+const roofTrim = new THREE.Mesh(new THREE.BoxGeometry(arcadeW + 0.3, 0.25, arcadeD + 0.3), trimMat);
+roofTrim.position.y = arcadeH + 0.12;
+arcadeGroup.add(roofTrim);
+
+// 門洞與轉軸門片（轉軸在門左側邊緣，開門時繞著門邊旋轉）
+const doorwayZ = arcadeD / 2 + 0.02;
+const doorwayW = 1.6;
+const doorwayH = 2.6;
+
+const doorwayBacking = new THREE.Mesh(
+  new THREE.PlaneGeometry(doorwayW, doorwayH),
+  new THREE.MeshBasicMaterial({ color: 0x0b0614 })
+);
+doorwayBacking.position.set(0, doorwayH / 2, doorwayZ);
+arcadeGroup.add(doorwayBacking);
+
+const doorPivot = new THREE.Group();
+doorPivot.position.set(-doorwayW / 2, 0, doorwayZ + 0.03);
+
+const doorMesh = new THREE.Mesh(
+  new THREE.BoxGeometry(doorwayW, doorwayH, 0.14),
+  new THREE.MeshStandardMaterial({ color: 0x6c3483, metalness: 0.25, roughness: 0.5 })
+);
+doorMesh.position.set(doorwayW / 2, doorwayH / 2, 0);
+doorMesh.castShadow = true;
+doorPivot.add(doorMesh);
+
+const doorKnob = new THREE.Mesh(
+  new THREE.SphereGeometry(0.11, 12, 12),
+  new THREE.MeshStandardMaterial({ color: 0xffd700, metalness: 0.8, roughness: 0.2 })
+);
+doorKnob.position.set(doorwayW - 0.25, 1.25, 0.12);
+doorPivot.add(doorKnob);
+arcadeGroup.add(doorPivot);
+
+// 使用 CanvasTexture 繪製霓虹粉紅字「GAME 電玩店」招牌
+const signCanvas = document.createElement('canvas');
+signCanvas.width = 512;
+signCanvas.height = 160;
+const signCtx = signCanvas.getContext('2d');
+signCtx.fillStyle = '#1b0b2e';
+signCtx.fillRect(0, 0, signCanvas.width, signCanvas.height);
+signCtx.strokeStyle = '#ff4db8';
+signCtx.lineWidth = 10;
+signCtx.strokeRect(10, 10, signCanvas.width - 20, signCanvas.height - 20);
+signCtx.fillStyle = '#ff4db8';
+signCtx.font = 'bold 64px "Microsoft JhengHei", sans-serif';
+signCtx.textAlign = 'center';
+signCtx.textBaseline = 'middle';
+signCtx.shadowColor = '#ff1e9c';
+signCtx.shadowBlur = 18;
+signCtx.fillText('GAME 電玩店', signCanvas.width / 2, signCanvas.height / 2);
+
+const signTexture = new THREE.CanvasTexture(signCanvas);
+const signMesh = new THREE.Mesh(
+  new THREE.BoxGeometry(5.6, 1.7, 0.35),
+  new THREE.MeshStandardMaterial({
+    map: signTexture,
+    emissive: 0xff4db8,
+    emissiveMap: signTexture,
+    emissiveIntensity: 0.65
+  })
+);
+signMesh.position.set(0, arcadeH + 1.25, arcadeD / 2 - 0.4);
+arcadeGroup.add(signMesh);
+
+scene.add(arcadeGroup);
+addCollider(arcadePos.x, arcadePos.z, arcadeW / 2 + 0.45, arcadeD / 2 + 0.45);
+
+const doorFrontWorld = new THREE.Vector3(arcadePos.x, 0, arcadePos.z + arcadeD / 2 + 1.2);
+const doorInsideWorld = new THREE.Vector3(arcadePos.x, 0, arcadePos.z + arcadeD / 2 - 0.6);
+
+// ==================== 6. 建立 8 棵樹 ====================
+function createTree(x, z) {
+  const tree = new THREE.Group();
+  tree.position.set(x, 0, z);
+
+  const trunk = new THREE.Mesh(
+    new THREE.CylinderGeometry(0.28, 0.38, 1.8, 10),
+    new THREE.MeshStandardMaterial({ color: 0x7b4f24 })
+  );
+  trunk.position.y = 0.9;
+  trunk.castShadow = true;
+  tree.add(trunk);
+
+  const crown = new THREE.Mesh(
+    new THREE.ConeGeometry(1.45, 3.0, 10),
+    new THREE.MeshStandardMaterial({ color: 0x2e7d32 })
+  );
+  crown.position.y = 3.0;
+  crown.castShadow = true;
+  tree.add(crown);
+
+  scene.add(tree);
+  addCollider(x, z, 0.65, 0.65);
+}
+
+const treeCoords = [
+  [-5.5, -16], [-16.5, -4], [-16.5, 4], [-5.5, 16],
+  [4.5, 15.5], [16.5, 6], [16.5, -14], [4.0, -7.0]
+];
+treeCoords.forEach(([x, z]) => createTree(x, z));
+
+// ==================== 7. 建立主角（亮青色外套 + 桃紅披風 + 金色飾邊）與跟隨小狗 ====================
+const player = new THREE.Group();
+player.position.set(0, 0, 8);
+player.rotation.y = Math.PI;
+
+const outfitMainMat = new THREE.MeshStandardMaterial({ color: 0x00bcd4, roughness: 0.35, metalness: 0.15 });
+const capeMat = new THREE.MeshStandardMaterial({ color: 0xff4081, roughness: 0.45, metalness: 0.1 });
+const goldMat = new THREE.MeshStandardMaterial({ color: 0xffd54f, roughness: 0.25, metalness: 0.75 });
+
+// 外套主體
+const torso = new THREE.Mesh(new THREE.BoxGeometry(0.76, 0.94, 0.5), outfitMainMat);
+torso.position.y = 1.05;
+torso.castShadow = true;
+player.add(torso);
+
+// 背後桃紅披風與金色肩扣
+const cape = new THREE.Mesh(new THREE.BoxGeometry(0.84, 0.88, 0.1), capeMat);
+cape.position.set(0, 1.04, -0.28);
+cape.rotation.x = 0.16;
+cape.castShadow = true;
+player.add(cape);
+
+const capeClasp = new THREE.Mesh(new THREE.BoxGeometry(0.82, 0.12, 0.16), goldMat);
+capeClasp.position.set(0, 1.44, -0.24);
+player.add(capeClasp);
+
+// 金色腰帶與扣環
+const belt = new THREE.Mesh(new THREE.BoxGeometry(0.8, 0.14, 0.54), goldMat);
+belt.position.y = 0.9;
+player.add(belt);
+
+const beltBuckle = new THREE.Mesh(
+  new THREE.BoxGeometry(0.22, 0.18, 0.58),
+  new THREE.MeshStandardMaterial({ color: 0xfff59d, metalness: 0.9, roughness: 0.15 })
+);
+beltBuckle.position.y = 0.9;
+player.add(beltBuckle);
+
+// 球形頭部與眼睛
+const head = new THREE.Mesh(
+  new THREE.SphereGeometry(0.32, 16, 16),
+  new THREE.MeshStandardMaterial({ color: 0xfad7a0 })
+);
+head.position.y = 1.82;
+head.castShadow = true;
+player.add(head);
+
+const eyeMat = new THREE.MeshBasicMaterial({ color: 0x111111 });
+const leftEye = new THREE.Mesh(new THREE.SphereGeometry(0.045, 8, 8), eyeMat);
+leftEye.position.set(-0.1, 1.85, 0.28);
+const rightEye = leftEye.clone();
+rightEye.position.x = 0.1;
+player.add(leftEye, rightEye);
+
+// 紅色帽子 + 金色帽帶
+const hatMat = new THREE.MeshStandardMaterial({ color: 0xe74c3c });
+const hatCrown = new THREE.Mesh(new THREE.CylinderGeometry(0.31, 0.34, 0.26, 16), hatMat);
+hatCrown.position.y = 2.08;
+const hatBand = new THREE.Mesh(new THREE.CylinderGeometry(0.335, 0.345, 0.06, 16), goldMat);
+hatBand.position.y = 1.99;
+const hatBrim = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.06, 16), hatMat);
+hatBrim.position.set(0, 1.98, 0.06);
+player.add(hatCrown, hatBand, hatBrim);
+
+// 手臂樞紐（桃紅袖子 + 金色袖口）
+const armGeo = new THREE.CylinderGeometry(0.11, 0.11, 0.65, 10);
+const cuffGeo = new THREE.CylinderGeometry(0.125, 0.125, 0.12, 10);
+
+const leftArmPivot = new THREE.Group();
+leftArmPivot.position.set(-0.5, 1.4, 0);
+const leftArm = new THREE.Mesh(armGeo, capeMat);
+leftArm.position.y = -0.32;
+leftArm.castShadow = true;
+const leftCuff = new THREE.Mesh(cuffGeo, goldMat);
+leftCuff.position.y = -0.6;
+leftArmPivot.add(leftArm, leftCuff);
+player.add(leftArmPivot);
+
+const rightArmPivot = new THREE.Group();
+rightArmPivot.position.set(0.5, 1.4, 0);
+const rightArm = new THREE.Mesh(armGeo, capeMat);
+rightArm.position.y = -0.32;
+rightArm.castShadow = true;
+const rightCuff = new THREE.Mesh(cuffGeo, goldMat);
+rightCuff.position.y = -0.6;
+rightArmPivot.add(rightArm, rightCuff);
+player.add(rightArmPivot);
+
+// 腿部樞紐（深藍褲子 + 桃紅長靴）
+const legGeo = new THREE.CylinderGeometry(0.12, 0.12, 0.65, 10);
+const legMat = new THREE.MeshStandardMaterial({ color: 0x1a237e });
+const bootGeo = new THREE.CylinderGeometry(0.14, 0.145, 0.24, 10);
+
+const leftLegPivot = new THREE.Group();
+leftLegPivot.position.set(-0.18, 0.62, 0);
+const leftLeg = new THREE.Mesh(legGeo, legMat);
+leftLeg.position.y = -0.31;
+leftLeg.castShadow = true;
+const leftBoot = new THREE.Mesh(bootGeo, capeMat);
+leftBoot.position.set(0, -0.51, 0.03);
+leftBoot.castShadow = true;
+leftLegPivot.add(leftLeg, leftBoot);
+player.add(leftLegPivot);
+
+const rightLegPivot = new THREE.Group();
+rightLegPivot.position.set(0.18, 0.62, 0);
+const rightLeg = new THREE.Mesh(legGeo, legMat);
+rightLeg.position.y = -0.31;
+rightLeg.castShadow = true;
+const rightBoot = new THREE.Mesh(bootGeo, capeMat);
+rightBoot.position.set(0, -0.51, 0.03);
+rightBoot.castShadow = true;
+rightLegPivot.add(rightLeg, rightBoot);
+player.add(rightLegPivot);
+
+scene.add(player);
+
+// 跟隨主角的小狗
+const dog = new THREE.Group();
+dog.position.set(1.2, 0, 8.8);
+const dogMat = new THREE.MeshStandardMaterial({ color: 0xd4a373 });
+
+const dogTorso = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.32, 0.72), dogMat);
+dogTorso.position.y = 0.36;
+dogTorso.castShadow = true;
+dog.add(dogTorso);
+
+const dogHead = new THREE.Mesh(new THREE.BoxGeometry(0.32, 0.28, 0.32), dogMat);
+dogHead.position.set(0, 0.56, 0.42);
+dogHead.castShadow = true;
+dog.add(dogHead);
+
+const dogTail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.28, 8), dogMat);
+dogTail.position.set(0, 0.52, -0.4);
+dogTail.rotation.x = -0.5;
+dog.add(dogTail);
+
+const dogLegGeo = new THREE.CylinderGeometry(0.055, 0.055, 0.24, 8);
+[[-0.14, 0.22], [0.14, 0.22], [-0.14, -0.22], [0.14, -0.22]].forEach(([lx, lz]) => {
+  const dLeg = new THREE.Mesh(dogLegGeo, dogMat);
+  dLeg.position.set(lx, 0.12, lz);
+  dog.add(dLeg);
+});
+scene.add(dog);
+
+// ==================== 8. 新增小動物：鸚鵡、貓、兔子 ====================
+// 鸚鵡（停在主角左肩上方，拍動翅膀與點頭）
+const parrot = new THREE.Group();
+parrot.position.set(-0.56, 1.64, 0.08);
+parrot.scale.set(1.5, 1.5, 1.5);
+
+const parrotBody = new THREE.Mesh(
+  new THREE.SphereGeometry(0.15, 12, 12),
+  new THREE.MeshStandardMaterial({ color: 0x00e676, emissive: 0x004d25, emissiveIntensity: 0.3 })
+);
+parrotBody.scale.set(0.85, 1.25, 0.9);
+parrot.add(parrotBody);
+
+const parrotHead = new THREE.Mesh(
+  new THREE.SphereGeometry(0.12, 12, 12),
+  new THREE.MeshStandardMaterial({ color: 0xffea00 })
+);
+parrotHead.position.set(0, 0.2, 0.04);
+parrot.add(parrotHead);
+
+const parrotBeak = new THREE.Mesh(
+  new THREE.ConeGeometry(0.05, 0.13, 8),
+  new THREE.MeshStandardMaterial({ color: 0xff6d00 })
+);
+parrotBeak.position.set(0, 0.19, 0.16);
+parrotBeak.rotation.x = Math.PI / 2.2;
+parrot.add(parrotBeak);
+
+const parrotWingPivot = new THREE.Group();
+parrotWingPivot.position.set(-0.12, 0.04, 0);
+const parrotWing = new THREE.Mesh(
+  new THREE.BoxGeometry(0.05, 0.2, 0.14),
+  new THREE.MeshStandardMaterial({ color: 0xff1744 })
+);
+parrotWing.position.set(-0.02, -0.05, 0);
+parrotWingPivot.add(parrotWing);
+parrot.add(parrotWingPivot);
+player.add(parrot);
+
+// 貓咪（主角左前方巡邏並擺動尾巴）
+const cat = new THREE.Group();
+cat.position.set(-1.8, 0, 4.2);
+cat.scale.set(1.4, 1.4, 1.4);
+const catMat = new THREE.MeshStandardMaterial({ color: 0x90a4ae });
+
+const catBody = new THREE.Mesh(new THREE.BoxGeometry(0.36, 0.3, 0.65), catMat);
+catBody.position.y = 0.28;
+catBody.castShadow = true;
+cat.add(catBody);
+
+const catHead = new THREE.Mesh(new THREE.SphereGeometry(0.22, 14, 14), catMat);
+catHead.position.set(0, 0.5, 0.35);
+catHead.castShadow = true;
+cat.add(catHead);
+
+const earGeo = new THREE.ConeGeometry(0.08, 0.18, 4);
+const catLeftEar = new THREE.Mesh(earGeo, catMat);
+catLeftEar.position.set(-0.12, 0.72, 0.35);
+catLeftEar.rotation.z = 0.2;
+const catRightEar = new THREE.Mesh(earGeo, catMat);
+catRightEar.position.set(0.12, 0.72, 0.35);
+catRightEar.rotation.z = -0.2;
+cat.add(catLeftEar, catRightEar);
+
+const catTailPivot = new THREE.Group();
+catTailPivot.position.set(0, 0.38, -0.32);
+const catTail = new THREE.Mesh(new THREE.CylinderGeometry(0.04, 0.04, 0.46, 8), catMat);
+catTail.position.set(0, 0.2, -0.08);
+catTail.rotation.x = -0.45;
+catTailPivot.add(catTail);
+cat.add(catTailPivot);
+
+const catLegs = [];
+const catLegGeo = new THREE.CylinderGeometry(0.05, 0.05, 0.2, 8);
+[[-0.12, 0.2], [0.12, 0.2], [-0.12, -0.2], [0.12, -0.2]].forEach(([lx, lz]) => {
+  const legMesh = new THREE.Mesh(catLegGeo, catMat);
+  legMesh.position.set(lx, 0.1, lz);
+  legMesh.castShadow = true;
+  cat.add(legMesh);
+  catLegs.push(legMesh);
+});
+scene.add(cat);
+
+const catWaypoints = [
+  new THREE.Vector3(-1.8, 0, 4.2),
+  new THREE.Vector3(-4.5, 0, 2.5),
+  new THREE.Vector3(-5.0, 0, -3.5),
+  new THREE.Vector3(-2.0, 0, -5.0)
+];
+let catWaypointIndex = 1;
+
+// 兔子（主角右前方跳躍巡邏）
+const rabbit = new THREE.Group();
+rabbit.position.set(1.8, 0, 4.2);
+rabbit.scale.set(1.4, 1.4, 1.4);
+const rabbitMat = new THREE.MeshStandardMaterial({ color: 0xffffff });
+const rabbitEarPinkMat = new THREE.MeshStandardMaterial({ color: 0xff8a80 });
+
+const rabbitBody = new THREE.Mesh(new THREE.SphereGeometry(0.25, 14, 14), rabbitMat);
+rabbitBody.scale.set(0.9, 0.85, 1.25);
+rabbitBody.position.y = 0.26;
+rabbitBody.castShadow = true;
+rabbit.add(rabbitBody);
+
+const rabbitHead = new THREE.Mesh(new THREE.SphereGeometry(0.18, 14, 14), rabbitMat);
+rabbitHead.position.set(0, 0.45, 0.25);
+rabbitHead.castShadow = true;
+rabbit.add(rabbitHead);
+
+const rabbitEarGeo = new THREE.CylinderGeometry(0.04, 0.05, 0.36, 8);
+const rabbitLeftEar = new THREE.Mesh(rabbitEarGeo, rabbitMat);
+rabbitLeftEar.position.set(-0.075, 0.74, 0.23);
+rabbitLeftEar.rotation.x = -0.15;
+const rabbitRightEar = new THREE.Mesh(rabbitEarGeo, rabbitMat);
+rabbitRightEar.position.set(0.075, 0.74, 0.23);
+rabbitRightEar.rotation.x = -0.15;
+rabbit.add(rabbitLeftEar, rabbitRightEar);
+
+const rabbitTail = new THREE.Mesh(new THREE.SphereGeometry(0.08, 10, 10), rabbitEarPinkMat);
+rabbitTail.position.set(0, 0.28, -0.32);
+rabbit.add(rabbitTail);
+scene.add(rabbit);
+
+const rabbitWaypoints = [
+  new THREE.Vector3(1.8, 0, 4.2),
+  new THREE.Vector3(4.5, 0, 2.5),
+  new THREE.Vector3(4.8, 0, -3.5),
+  new THREE.Vector3(2.0, 0, -5.0)
+];
+let rabbitWaypointIndex = 1;
+let rabbitHopTime = 0;
+
+// ==================== 9. 輸入控制與流程狀態 ====================
+const keys = { forward: false, backward: false, left: false, right: false };
+let moveTarget = null;
+let state = 'roam';
+let doorAngleTarget = 0;
+let walkCycle = 0;
+let exitElapsed = 0;
+
+window.addEventListener('keydown', (e) => {
+  const code = e.code;
+  if (code === 'ArrowUp' || code === 'KeyW') { keys.forward = true; moveTarget = null; }
+  if (code === 'ArrowDown' || code === 'KeyS') { keys.backward = true; moveTarget = null; }
+  if (code === 'ArrowLeft' || code === 'KeyA') { keys.left = true; moveTarget = null; }
+  if (code === 'ArrowRight' || code === 'KeyD') { keys.right = true; moveTarget = null; }
+  if (code === 'KeyE') tryOpenDoor();
+});
+
+window.addEventListener('keyup', (e) => {
+  const code = e.code;
+  if (code === 'ArrowUp' || code === 'KeyW') keys.forward = false;
+  if (code === 'ArrowDown' || code === 'KeyS') keys.backward = false;
+  if (code === 'ArrowLeft' || code === 'KeyA') keys.left = false;
+  if (code === 'ArrowRight' || code === 'KeyD') keys.right = false;
+});
+
+const raycaster = new THREE.Raycaster();
+const pointerNDC = new THREE.Vector2();
+renderer.domElement.addEventListener('pointerdown', (e) => {
+  if (state !== 'roam') return;
+  pointerNDC.x = (e.clientX / window.innerWidth) * 2 - 1;
+  pointerNDC.y = -(e.clientY / window.innerHeight) * 2 + 1;
+  raycaster.setFromCamera(pointerNDC, camera);
+  const hits = raycaster.intersectObject(ground);
+  if (hits.length > 0) moveTarget = hits[0].point.clone();
+});
+
+function bindHoldBtn(elementId, keyName) {
+  const btn = document.getElementById(elementId);
+  if (!btn) return;
+  const press = (e) => {
+    e.preventDefault();
+    keys[keyName] = true;
+    moveTarget = null;
+    btn.classList.add('active');
+  };
+  const release = (e) => {
+    e.preventDefault();
+    keys[keyName] = false;
+    btn.classList.remove('active');
+  };
+  btn.addEventListener('pointerdown', press);
+  btn.addEventListener('pointerup', release);
+  btn.addEventListener('pointercancel', release);
+  btn.addEventListener('pointerleave', release);
+}
+
+bindHoldBtn('btn-up', 'forward');
+bindHoldBtn('btn-down', 'backward');
+bindHoldBtn('btn-left', 'left');
+bindHoldBtn('btn-right', 'right');
+
+const actionBtn = document.getElementById('btn-action');
+if (actionBtn) {
+  actionBtn.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    tryOpenDoor();
+  });
+}
+
+// ==================== 10. 碰撞檢查、進店切換與過關返回 ====================
+function isBlocked(x, z) {
+  if (Math.abs(x) > TOWN_HALF_SIZE - 0.8 || Math.abs(z) > TOWN_HALF_SIZE - 0.8) {
+    return true;
+  }
+  for (const box of colliders) {
+    if (x > box.minX && x < box.maxX && z > box.minZ && z < box.maxZ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function tryOpenDoor() {
+  if (state !== 'roam') return;
+  if (player.position.distanceTo(doorFrontWorld) <= 2.4) {
+    state = 'entering';
+    moveTarget = null;
+    if (promptEl) promptEl.style.display = 'none';
+    doorAngleTarget = -Math.PI / 1.8;
+  }
+}
+
+function launchArcadeGame() {
+  state = 'in-game';
+  if (!gameFrame) return;
+  gameFrame.src = './game/index.html';
+  gameFrame.style.display = 'block';
+  gameFrame.onload = () => {
+    gameFrame.focus();
+    if (gameFrame.contentWindow) gameFrame.contentWindow.focus();
+  };
+}
+
+// 接收 p5.js 遊戲通關訊息：{ type: 'game-cleared', score }
+window.addEventListener('message', (event) => {
+  const payload = event.data;
+  if (payload && payload.type === 'game-cleared') {
+    const score = typeof payload.score === 'number' ? payload.score : 0;
+
+    if (gameFrame) {
+      gameFrame.style.display = 'none';
+      gameFrame.src = 'about:blank';
+    }
+    if (fadeOverlay) fadeOverlay.style.opacity = '0';
+
+    if (clearBannerEl) {
+      clearBannerEl.textContent = `闖關完成！得分 ${score} / 3`;
+      clearBannerEl.style.display = 'block';
+    }
+
+    player.position.copy(doorInsideWorld);
+    player.rotation.y = 0;
+    doorAngleTarget = -Math.PI / 1.8;
+    exitElapsed = 0;
+    state = 'exiting';
+  }
+});
+
+window.addEventListener('resize', () => {
+  camera.aspect = Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight);
+  camera.updateProjectionMatrix();
+  renderer.setSize(window.innerWidth, window.innerHeight);
+});
+
+// ==================== 11. 主渲染與動畫迴圈 ====================
+const clock = new THREE.Clock();
+
+// 先讓相機在第一幀就放在主角後上方，避免初始位置在原點
+camera.position.set(0, 4.6, 15.5);
+camera.lookAt(player.position.x, 1.5, player.position.z);
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const elapsed = clock.elapsedTime;
+
+  doorPivot.rotation.y = THREE.MathUtils.lerp(doorPivot.rotation.y, doorAngleTarget, dt * 5);
+
+  let isMoving = false;
+
+  if (state === 'roam') {
+    const moveSpeed = 5.5;
+    const turnSpeed = 2.6;
+
+    if (keys.left) player.rotation.y += turnSpeed * dt;
+    if (keys.right) player.rotation.y -= turnSpeed * dt;
+
+    let stepDir = 0;
+    if (keys.forward) stepDir += 1;
+    if (keys.backward) stepDir -= 1;
+
+    if (stepDir !== 0) {
+      isMoving = true;
+      const nextX = player.position.x + Math.sin(player.rotation.y) * stepDir * moveSpeed * dt;
+      const nextZ = player.position.z + Math.cos(player.rotation.y) * stepDir * moveSpeed * dt;
+      if (!isBlocked(nextX, player.position.z)) player.position.x = nextX;
+      if (!isBlocked(player.position.x, nextZ)) player.position.z = nextZ;
+    } else if (moveTarget) {
+      const dx = moveTarget.x - player.position.x;
+      const dz = moveTarget.z - player.position.z;
+      const dist = Math.hypot(dx, dz);
+      if (dist > 0.25) {
+        isMoving = true;
+        player.rotation.y = Math.atan2(dx, dz);
+        const nextX = player.position.x + (dx / dist) * moveSpeed * dt;
+        const nextZ = player.position.z + (dz / dist) * moveSpeed * dt;
+        if (!isBlocked(nextX, player.position.z)) player.position.x = nextX;
+        if (!isBlocked(player.position.x, nextZ)) player.position.z = nextZ;
+      } else {
+        moveTarget = null;
+      }
+    }
+
+    if (promptEl) {
+      promptEl.style.display = player.position.distanceTo(doorFrontWorld) <= 2.4 ? 'block' : 'none';
+    }
+
+  } else if (state === 'entering') {
+    isMoving = true;
+    const dx = doorInsideWorld.x - player.position.x;
+    const dz = doorInsideWorld.z - player.position.z;
+    const dist = Math.hypot(dx, dz);
+    player.rotation.y = Math.PI;
+    if (dist > 0.15) {
+      player.position.x += (dx / dist) * 3.8 * dt;
+      player.position.z += (dz / dist) * 3.8 * dt;
+    }
+    if (dist < 1.1 && fadeOverlay) fadeOverlay.style.opacity = '1';
+    if (dist <= 0.2) launchArcadeGame();
+
+  } else if (state === 'exiting') {
+    exitElapsed += dt;
+    if (exitElapsed < 0.75) {
+      isMoving = true;
+      player.position.z += 4.2 * dt;
+    } else if (exitElapsed < 1.75) {
+      const t = (exitElapsed - 0.75) / 1.0;
+      player.position.y = Math.sin(t * Math.PI) * 1.4;
+      leftArmPivot.rotation.x = -Math.PI * 0.9;
+      rightArmPivot.rotation.x = -Math.PI * 0.9;
+    } else {
+      player.position.y = 0;
+      leftArmPivot.rotation.x = 0;
+      rightArmPivot.rotation.x = 0;
+      doorAngleTarget = 0;
+      state = 'roam';
+    }
+  }
+
+  cape.rotation.x = 0.16 + (isMoving ? Math.sin(walkCycle * 2) * 0.08 : Math.sin(elapsed * 3) * 0.02);
+
+  if (state !== 'exiting' || exitElapsed < 0.75) {
+    if (isMoving) {
+      walkCycle += dt * 10;
+      const swing = Math.sin(walkCycle) * 0.65;
+      leftArmPivot.rotation.x = swing;
+      rightArmPivot.rotation.x = -swing;
+      leftLegPivot.rotation.x = -swing;
+      rightLegPivot.rotation.x = swing;
+    } else {
+      leftArmPivot.rotation.x = THREE.MathUtils.lerp(leftArmPivot.rotation.x, 0, dt * 10);
+      rightArmPivot.rotation.x = THREE.MathUtils.lerp(rightArmPivot.rotation.x, 0, dt * 10);
+      leftLegPivot.rotation.x = THREE.MathUtils.lerp(leftLegPivot.rotation.x, 0, dt * 10);
+      rightLegPivot.rotation.x = THREE.MathUtils.lerp(rightLegPivot.rotation.x, 0, dt * 10);
+    }
+  }
+
+  parrotWingPivot.rotation.z = Math.sin(elapsed * 14) * 0.45;
+  parrotHead.rotation.x = Math.sin(elapsed * 5) * 0.12;
+
+  const dogOffset = new THREE.Vector3(
+    -Math.sin(player.rotation.y) * 1.5 + Math.cos(player.rotation.y) * 0.9,
+    0,
+    -Math.cos(player.rotation.y) * 1.5 - Math.sin(player.rotation.y) * 0.9
+  );
+  const dogGoal = player.position.clone().add(dogOffset);
+  if (dog.position.distanceTo(dogGoal) > 0.2 && state !== 'in-game') {
+    dog.position.lerp(dogGoal, dt * 3.5);
+    dog.lookAt(player.position.x, 0, player.position.z);
+    dogTail.rotation.z = Math.sin(elapsed * 15) * 0.4;
+  }
+
+  if (state !== 'in-game') {
+    const catTarget = catWaypoints[catWaypointIndex];
+    const cdx = catTarget.x - cat.position.x;
+    const cdz = catTarget.z - cat.position.z;
+    const cDist = Math.hypot(cdx, cdz);
+    if (cDist < 0.35) {
+      catWaypointIndex = (catWaypointIndex + 1) % catWaypoints.length;
+    } else {
+      const catSpeed = 1.9;
+      const nextCatX = cat.position.x + (cdx / cDist) * catSpeed * dt;
+      const nextCatZ = cat.position.z + (cdz / cDist) * catSpeed * dt;
+      if (!isBlocked(nextCatX, nextCatZ)) {
+        cat.position.x = nextCatX;
+        cat.position.z = nextCatZ;
+      }
+      cat.rotation.y = Math.atan2(cdx, cdz);
+    }
+    catTailPivot.rotation.z = Math.sin(elapsed * 6) * 0.35;
+    catLegs.forEach((leg, idx) => {
+      leg.position.y = 0.1 + Math.abs(Math.sin(elapsed * 9 + idx * Math.PI * 0.5)) * 0.04;
+    });
+  }
+
+  if (state !== 'in-game') {
+    const rabbitTarget = rabbitWaypoints[rabbitWaypointIndex];
+    const rdx = rabbitTarget.x - rabbit.position.x;
+    const rdz = rabbitTarget.z - rabbit.position.z;
+    const rDist = Math.hypot(rdx, rdz);
+    rabbitHopTime += dt * 7;
+    rabbit.position.y = Math.abs(Math.sin(rabbitHopTime)) * 0.42;
+
+    if (rDist < 0.35) {
+      rabbitWaypointIndex = (rabbitWaypointIndex + 1) % rabbitWaypoints.length;
+    } else {
+      const rabbitSpeed = 2.3;
+      const nextRabX = rabbit.position.x + (rdx / rDist) * rabbitSpeed * dt;
+      const nextRabZ = rabbit.position.z + (rdz / rDist) * rabbitSpeed * dt;
+      if (!isBlocked(nextRabX, nextRabZ)) {
+        rabbit.position.x = nextRabX;
+        rabbit.position.z = nextRabZ;
+      }
+      rabbit.rotation.y = Math.atan2(rdx, rdz);
+    }
+  }
+
+  const camOffset = new THREE.Vector3(
+    -Math.sin(player.rotation.y) * 7.5,
+    4.6,
+    -Math.cos(player.rotation.y) * 7.5
+  );
+  const camGoal = player.position.clone().add(camOffset);
+  camera.position.lerp(camGoal, dt * 5);
+  camera.lookAt(player.position.x, player.position.y + 1.5, player.position.z);
+
+  renderer.render(scene, camera);
+}
+
+animate();
