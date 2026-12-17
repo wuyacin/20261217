@@ -8,6 +8,7 @@
   "scaffold": "blank",
   "requiredFiles": [
     "index.html"
+
   ],
   "requirements": [
     "用 three.js 做一塊 3D 小鎮街區：有道路、至少 3 棟房子和一些樹，其中一棟是「電玩店」，招牌要看得出是電玩店。",
