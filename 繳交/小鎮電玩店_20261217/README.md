@@ -10,6 +10,7 @@ title: 程式設計與實習（一）：小鎮電玩店（三小時實作）　�
 🌐 **作品網站（可直接執行）**：https://wuyacin.github.io/20261217/
 📦 **程式碼壓縮檔下載**：https://wuyacin.github.io/20261217/%E7%B9%B3%E4%BA%A4/%E5%B0%8F%E9%8E%AE%E9%9B%BB%E7%8E%A9%E5%BA%97_20261217/%E5%B0%8F%E9%8E%AE%E9%9B%BB%E7%8E%A9%E5%BA%97_20261217_%E7%A8%8B%E5%BC%8F%E7%A2%BC.zip
 💻 **GitHub 原始碼**：https://github.com/wuyacin/20261217
+📝 **HackMD 筆記**：https://hackmd.io/@wyccc/ryGPGfWW7e
 :::
 
 ## 詢問AI_1
@@ -2205,7 +2206,7 @@ animate();
 
 ## 作業檢核清單
 
-> 完成 6 / 8 項（打包時間：2026/12/17 15:41:27）
+> 完成 6 / 8 項（打包時間：2026/12/17 15:42:17）
 
 - [x] 有詢問 AI 的筆記紀錄（1 段）
 - [ ] 驗收條件全部通過（0 / 5）
